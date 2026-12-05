@@ -33,6 +33,7 @@ import com.taskpeek.app.ui.CalendarAdapter
 import com.taskpeek.app.ui.TaskAdapter
 import com.taskpeek.app.util.DateUtils
 import com.taskpeek.app.util.PreferenceHelper
+import com.taskpeek.app.util.TaskCompletionHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -64,6 +65,8 @@ class MainActivity : AppCompatActivity() {
     // Search state
     private var searchQuery: String = ""
     private var fullTodayTaskList: List<Task> = emptyList()
+    private var fullCalendarTaskList: List<Task> = emptyList()
+    private var pendingEnableMonitoring = false
 
     // Stats period
     private var statsPeriod = "This Week"
@@ -76,18 +79,38 @@ class MainActivity : AppCompatActivity() {
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        if (hasOverlayPermission() && PreferenceHelper.isMonitoringEnabled(this)) {
-            UnlockMonitorService.start(this)
+        if (hasOverlayPermission()) {
+            if (pendingEnableMonitoring) {
+                pendingEnableMonitoring = false
+                enableMonitoringFlow()
+                return@registerForActivityResult
+            }
+            if (PreferenceHelper.isMonitoringEnabled(this) && hasNotificationPermission()) {
+                UnlockMonitorService.start(this)
+            }
+        } else {
+            pendingEnableMonitoring = false
         }
+        updateMonitorBanner()
     }
 
     // Permission launcher for notifications (Android 13+)
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        if (isGranted && PreferenceHelper.isMonitoringEnabled(this) && hasOverlayPermission()) {
-            UnlockMonitorService.start(this)
+        if (isGranted) {
+            if (pendingEnableMonitoring) {
+                pendingEnableMonitoring = false
+                enableMonitoringFlow()
+                return@registerForActivityResult
+            }
+            if (PreferenceHelper.isMonitoringEnabled(this) && hasOverlayPermission()) {
+                UnlockMonitorService.start(this)
+            }
+        } else {
+            pendingEnableMonitoring = false
         }
+        updateMonitorBanner()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -120,9 +143,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        binding.viewTodayTab.tvTodayDateSubtitle.text = LocalDate.now().format(displayDateFormatter)
         observeTodayTasks()
         refreshCalendarDays()
         refreshStats()
+        updateMonitorBanner()
         TaskOverlayManager.warmCache(this)
     }
 
@@ -132,6 +157,43 @@ class MainActivity : AppCompatActivity() {
                 UnlockMonitorService.start(this)
             }
         }
+        updateMonitorBanner()
+    }
+
+    private fun updateMonitorBanner() {
+        val isActive = PreferenceHelper.isMonitoringEnabled(this) &&
+                hasOverlayPermission() &&
+                hasNotificationPermission()
+
+        binding.viewTodayTab.bannerMonitorInactive.visibility = if (isActive) View.GONE else View.VISIBLE
+        if (!isActive) {
+            binding.viewTodayTab.tvBannerMonitorText.text = when {
+                !hasOverlayPermission() -> "Unlock Preview needs overlay permission"
+                !hasNotificationPermission() -> "Unlock Preview needs notification permission"
+                else -> "Unlock Preview is off"
+            }
+        }
+    }
+
+    private fun enableMonitoringFlow() {
+        if (!hasOverlayPermission()) {
+            pendingEnableMonitoring = true
+            Toast.makeText(this, "Grant 'Display over other apps' for Unlock Preview", Toast.LENGTH_LONG).show()
+            requestOverlayPermission()
+            return
+        }
+        if (!hasNotificationPermission()) {
+            pendingEnableMonitoring = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            return
+        }
+        pendingEnableMonitoring = false
+        PreferenceHelper.setMonitoringEnabled(this, true)
+        UnlockMonitorService.start(this)
+        updateMonitorBanner()
+        Toast.makeText(this, "Unlock Preview enabled", Toast.LENGTH_SHORT).show()
     }
 
     // ==========================================
@@ -141,13 +203,16 @@ class MainActivity : AppCompatActivity() {
     private fun setupTodayTab() {
         binding.viewTodayTab.tvTodayDateSubtitle.text = LocalDate.now().format(displayDateFormatter)
 
+        binding.viewTodayTab.bannerMonitorInactive.setOnClickListener {
+            enableMonitoringFlow()
+        }
+
         todayTaskAdapter = TaskAdapter(
             onToggleComplete = { task, isCompleted ->
                 lifecycleScope.launch {
-                    val completedTime = if (isCompleted) System.currentTimeMillis() else 0L
-                    database.taskDao().setTaskCompletedWithTime(task.id, isCompleted, completedTime)
-                    TaskOverlayManager.invalidateCache()
-                    TaskOverlayManager.warmCache(this@MainActivity)
+                    TaskCompletionHelper.setCompleted(this@MainActivity, database, task, isCompleted)
+                    refreshCalendarDays()
+                    refreshStats()
                 }
             },
             onTaskClick = { task ->
@@ -176,7 +241,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySearchFilter() {
-        val filtered = if (searchQuery.isBlank()) {
+        val filteredToday = if (searchQuery.isBlank()) {
             fullTodayTaskList
         } else {
             fullTodayTaskList.filter {
@@ -186,10 +251,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        todayTaskAdapter.submitList(filtered)
-        val taskCount = filtered.size
+        todayTaskAdapter.submitList(filteredToday)
+        val taskCount = filteredToday.size
         binding.viewTodayTab.tvTodayTaskCount.text = "$taskCount ${if (taskCount == 1) "task" else "tasks"}"
-        binding.viewTodayTab.tvEmptyToday.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        binding.viewTodayTab.tvEmptyToday.visibility = if (filteredToday.isEmpty()) View.VISIBLE else View.GONE
+
+        val filteredCalendar = if (searchQuery.isBlank()) {
+            fullCalendarTaskList
+        } else {
+            fullCalendarTaskList.filter {
+                it.title.contains(searchQuery, ignoreCase = true) ||
+                it.category.contains(searchQuery, ignoreCase = true) ||
+                it.description.contains(searchQuery, ignoreCase = true)
+            }
+        }
+        calendarTaskAdapter.submitList(filteredCalendar)
+        val calCount = filteredCalendar.size
+        binding.viewCalendarTab.tvCalendarTaskCount.text = "$calCount ${if (calCount == 1) "task" else "tasks"}"
+        binding.viewCalendarTab.tvEmptyCalendarTasks.visibility = if (filteredCalendar.isEmpty()) View.VISIBLE else View.GONE
     }
 
     // ==========================================
@@ -209,10 +288,9 @@ class MainActivity : AppCompatActivity() {
         calendarTaskAdapter = TaskAdapter(
             onToggleComplete = { task, isCompleted ->
                 lifecycleScope.launch {
-                    val completedTime = if (isCompleted) System.currentTimeMillis() else 0L
-                    database.taskDao().setTaskCompletedWithTime(task.id, isCompleted, completedTime)
-                    TaskOverlayManager.invalidateCache()
-                    TaskOverlayManager.warmCache(this@MainActivity)
+                    TaskCompletionHelper.setCompleted(this@MainActivity, database, task, isCompleted)
+                    refreshCalendarDays()
+                    refreshStats()
                 }
             },
             onTaskClick = { task ->
@@ -290,10 +368,8 @@ class MainActivity : AppCompatActivity() {
 
         observeCalendarJob = lifecycleScope.launch {
             database.taskDao().getTasksForDateFlow(dateStr).collectLatest { tasks ->
-                calendarTaskAdapter.submitList(tasks)
-                val count = tasks.size
-                binding.viewCalendarTab.tvCalendarTaskCount.text = "$count ${if (count == 1) "task" else "tasks"}"
-                binding.viewCalendarTab.tvEmptyCalendarTasks.visibility = if (tasks.isEmpty()) View.VISIBLE else View.GONE
+                fullCalendarTaskList = tasks
+                applySearchFilter()
             }
         }
     }
@@ -379,7 +455,8 @@ class MainActivity : AppCompatActivity() {
                 val dayTasks = allTasks.filter { it.date == dayStr }
                 val dayDone = dayTasks.count { it.isCompleted }
                 val ratio = if (dayTasks.isNotEmpty()) dayDone.toFloat() / dayTasks.size.toFloat() else 0f
-                val barHeight = (ratio * maxBarHeightPx).toInt().coerceAtLeast(if (dayTasks.isNotEmpty()) 8 else 0)
+                val minBarHeightPx = (4 * resources.displayMetrics.density).toInt()
+                val barHeight = (ratio * maxBarHeightPx).toInt().coerceAtLeast(if (dayTasks.isNotEmpty()) minBarHeightPx else 0)
 
                 val params = bars[index].layoutParams
                 params.height = barHeight
@@ -420,7 +497,7 @@ class MainActivity : AppCompatActivity() {
                 requestOverlayPermission()
             } else {
                 Toast.makeText(this, "Displaying preview overlay for 3s...", Toast.LENGTH_SHORT).show()
-                TaskOverlayManager.triggerUnlock(this)
+                TaskOverlayManager.triggerPreview(this)
             }
         }
 
@@ -439,7 +516,11 @@ class MainActivity : AppCompatActivity() {
 
         // FAB Add Task
         binding.fabAddTask.setOnClickListener {
-            startActivity(Intent(this, AddTaskActivity::class.java))
+            val intent = Intent(this, AddTaskActivity::class.java)
+            if (currentTab == TAB_CALENDAR) {
+                intent.putExtra(AddTaskActivity.EXTRA_DATE, selectedCalendarDate.format(dbDateFormatter))
+            }
+            startActivity(intent)
         }
     }
 

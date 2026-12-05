@@ -10,6 +10,7 @@ import com.taskpeek.app.data.AppDatabase
 import com.taskpeek.app.databinding.ActivityCompletedBinding
 import com.taskpeek.app.overlay.TaskOverlayManager
 import com.taskpeek.app.ui.TaskAdapter
+import com.taskpeek.app.util.TaskCompletionHelper
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -35,10 +36,7 @@ class CompletedActivity : AppCompatActivity() {
         taskAdapter = TaskAdapter(
             onToggleComplete = { task, isCompleted ->
                 lifecycleScope.launch {
-                    val completedTime = if (isCompleted) System.currentTimeMillis() else 0L
-                    database.taskDao().setTaskCompletedWithTime(task.id, isCompleted, completedTime)
-                    TaskOverlayManager.invalidateCache()
-                    TaskOverlayManager.warmCache(this@CompletedActivity)
+                    TaskCompletionHelper.setCompleted(this@CompletedActivity, database, task, isCompleted)
                 }
             },
             onTaskClick = { task ->

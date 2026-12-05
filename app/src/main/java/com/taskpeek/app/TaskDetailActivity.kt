@@ -14,6 +14,7 @@ import com.taskpeek.app.data.Task
 import com.taskpeek.app.databinding.ActivityTaskDetailBinding
 import com.taskpeek.app.overlay.TaskOverlayManager
 import com.taskpeek.app.util.DateUtils
+import com.taskpeek.app.util.TaskCompletionHelper
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -143,11 +144,8 @@ class TaskDetailActivity : AppCompatActivity() {
         val toggleAction = View.OnClickListener {
             currentTask?.let { task ->
                 val newStatus = !task.isCompleted
-                val completedTime = if (newStatus) System.currentTimeMillis() else 0L
                 lifecycleScope.launch {
-                    database.taskDao().setTaskCompletedWithTime(task.id, newStatus, completedTime)
-                    TaskOverlayManager.invalidateCache()
-                    TaskOverlayManager.warmCache(this@TaskDetailActivity)
+                    TaskCompletionHelper.setCompleted(this@TaskDetailActivity, database, task, newStatus)
                 }
             }
         }

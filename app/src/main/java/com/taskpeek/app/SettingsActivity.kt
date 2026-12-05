@@ -27,14 +27,22 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var database: AppDatabase
     private var isProgrammaticSwitchChange = false
+    private var pendingEnableMonitoring = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
         if (hasOverlayPermission()) {
-            if (PreferenceHelper.isMonitoringEnabled(this)) {
+            if (pendingEnableMonitoring) {
+                pendingEnableMonitoring = false
+                enableMonitoringWithPermissions()
+                return@registerForActivityResult
+            }
+            if (PreferenceHelper.isMonitoringEnabled(this) && hasNotificationPermission()) {
                 UnlockMonitorService.start(this)
             }
+        } else {
+            pendingEnableMonitoring = false
         }
         updateMonitorUI()
     }
@@ -43,9 +51,16 @@ class SettingsActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
+            if (pendingEnableMonitoring) {
+                pendingEnableMonitoring = false
+                enableMonitoringWithPermissions()
+                return@registerForActivityResult
+            }
             if (PreferenceHelper.isMonitoringEnabled(this) && hasOverlayPermission()) {
                 UnlockMonitorService.start(this)
             }
+        } else {
+            pendingEnableMonitoring = false
         }
         updateMonitorUI()
     }
@@ -75,23 +90,9 @@ class SettingsActivity : AppCompatActivity() {
             if (isProgrammaticSwitchChange) return@setOnCheckedChangeListener
 
             if (isChecked) {
-                if (!hasOverlayPermission()) {
-                    Toast.makeText(this, "Overlay permission is required", Toast.LENGTH_SHORT).show()
-                    requestOverlayPermission()
-                    setSwitchWithoutTriggering(false)
-                    return@setOnCheckedChangeListener
-                }
-                if (!hasNotificationPermission()) {
-                    Toast.makeText(this, "Notification permission is required", Toast.LENGTH_SHORT).show()
-                    requestNotificationPermission()
-                    setSwitchWithoutTriggering(false)
-                    return@setOnCheckedChangeListener
-                }
-
-                PreferenceHelper.setMonitoringEnabled(this, true)
-                UnlockMonitorService.start(this)
-                updateMonitorStatusText(true)
+                enableMonitoringWithPermissions()
             } else {
+                pendingEnableMonitoring = false
                 PreferenceHelper.setMonitoringEnabled(this, false)
                 UnlockMonitorService.stop(this)
                 TaskOverlayManager.onMonitoringDisabled(this)
@@ -99,12 +100,20 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        binding.switchNotifications.isChecked = PreferenceHelper.isNotificationsEnabled(this)
+        binding.switchNotifications.setOnCheckedChangeListener { _, isChecked ->
+            PreferenceHelper.setNotificationsEnabled(this, isChecked)
+        }
+
+        binding.tvDefaultReminder.text = PreferenceHelper.getDefaultReminder(this)
+
         binding.btnTestOverlay.setOnClickListener {
             if (!hasOverlayPermission()) {
+                Toast.makeText(this, "Overlay permission is required", Toast.LENGTH_SHORT).show()
                 requestOverlayPermission()
             } else {
                 Toast.makeText(this, "Displaying preview overlay for 3s...", Toast.LENGTH_SHORT).show()
-                TaskOverlayManager.triggerUnlock(this)
+                TaskOverlayManager.triggerPreview(this)
             }
         }
 
@@ -113,11 +122,13 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.rowDefaultReminder.setOnClickListener {
-            val options = arrayOf("5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour")
+            val options = arrayOf("None", "At time of task", "10 minutes before", "30 minutes before", "1 hour before", "1 day before")
             AlertDialog.Builder(this)
                 .setTitle("Default Reminder")
                 .setItems(options) { _, which ->
-                    binding.tvDefaultReminder.text = options[which]
+                    val chosen = options[which]
+                    PreferenceHelper.setDefaultReminder(this, chosen)
+                    binding.tvDefaultReminder.text = chosen
                 }
                 .show()
         }
@@ -147,20 +158,53 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     jsonArray.put(obj)
                 }
+                val backupJson = jsonArray.toString(2)
 
                 AlertDialog.Builder(this@SettingsActivity)
                     .setTitle("Local Backup")
-                    .setMessage("Found ${tasks.size} tasks in database. Local backup snapshot prepared.")
-                    .setPositiveButton("Close", null)
+                    .setMessage("Prepared JSON backup for ${tasks.size} tasks.")
+                    .setPositiveButton("Share / Export") { _, _ ->
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "TaskPeek Backup (${tasks.size} tasks)")
+                            putExtra(Intent.EXTRA_TEXT, backupJson)
+                        }
+                        startActivity(Intent.createChooser(shareIntent, "Export TaskPeek Backup"))
+                    }
+                    .setNegativeButton("Close", null)
                     .show()
             }
         }
     }
 
+    private fun enableMonitoringWithPermissions() {
+        if (!hasOverlayPermission()) {
+            pendingEnableMonitoring = true
+            Toast.makeText(this, "Overlay permission is required", Toast.LENGTH_SHORT).show()
+            requestOverlayPermission()
+            setSwitchWithoutTriggering(false)
+            return
+        }
+        if (!hasNotificationPermission()) {
+            pendingEnableMonitoring = true
+            Toast.makeText(this, "Notification permission is required", Toast.LENGTH_SHORT).show()
+            requestNotificationPermission()
+            setSwitchWithoutTriggering(false)
+            return
+        }
+
+        pendingEnableMonitoring = false
+        PreferenceHelper.setMonitoringEnabled(this, true)
+        UnlockMonitorService.start(this)
+        setSwitchWithoutTriggering(true)
+        updateMonitorStatusText(true)
+    }
+
     private fun updateMonitorUI() {
         val overlayGranted = hasOverlayPermission()
+        val notifGranted = hasNotificationPermission()
         val isMonitoring = PreferenceHelper.isMonitoringEnabled(this)
-        val shouldBeActive = isMonitoring && overlayGranted
+        val shouldBeActive = isMonitoring && overlayGranted && notifGranted
 
         setSwitchWithoutTriggering(shouldBeActive)
         updateMonitorStatusText(shouldBeActive)

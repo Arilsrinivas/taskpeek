@@ -147,21 +147,29 @@ object TaskOverlayManager {
     }
 
     /**
-     * Triggered when a phone unlock event is detected.
+     * Triggered manually from "Test Overlay (3s)" so users can preview the overlay
+     * even if background unlock monitoring is currently toggled off.
      */
-    fun triggerUnlock(context: Context) {
+    fun triggerPreview(context: Context) {
+        triggerUnlock(context, isManualPreview = true)
+    }
+
+    /**
+     * Triggered when a phone unlock event is detected (or manual preview is requested).
+     */
+    fun triggerUnlock(context: Context, isManualPreview: Boolean = false) {
         val appContext = context.applicationContext
         val currentTime = System.currentTimeMillis()
         val now = getTimestamp()
 
-        // 1. Verify that monitoring is enabled by the user
-        if (!PreferenceHelper.isMonitoringEnabled(appContext)) {
+        // 1. Verify that monitoring is enabled by the user (unless manual preview)
+        if (!isManualPreview && !PreferenceHelper.isMonitoringEnabled(appContext)) {
             Log.d(TAG, "[$now] UNLOCK_EVENT_IGNORED: reason=monitoring disabled by user")
             return
         }
 
         // 2. Prevent duplicate broadcasts within the exact same unlock session
-        if (isUnlockSessionActive && (currentTime - lastUnlockTime < DUPLICATE_DEBOUNCE_MS)) {
+        if (!isManualPreview && isUnlockSessionActive && (currentTime - lastUnlockTime < DUPLICATE_DEBOUNCE_MS)) {
             Log.d(TAG, "[$now] UNLOCK_EVENT_IGNORED: reason=duplicate event within same unlock session (delta=${currentTime - lastUnlockTime}ms < ${DUPLICATE_DEBOUNCE_MS}ms)")
             return
         }
@@ -172,9 +180,11 @@ object TaskOverlayManager {
             return
         }
 
-        isUnlockSessionActive = true
-        lastUnlockTime = currentTime
-        Log.d(TAG, "[$now] UNLOCK_EVENT_ACCEPTED: proceeding to load tasks for display")
+        if (!isManualPreview) {
+            isUnlockSessionActive = true
+            lastUnlockTime = currentTime
+        }
+        Log.d(TAG, "[$now] UNLOCK_EVENT_ACCEPTED (preview=$isManualPreview): proceeding to load tasks for display")
 
         // Cancel any previous pending load job
         currentLoadingJob?.cancel()
@@ -194,7 +204,7 @@ object TaskOverlayManager {
 
                 withContext(Dispatchers.Main) {
                     // Check if monitoring was disabled while query was running
-                    if (!PreferenceHelper.isMonitoringEnabled(appContext)) {
+                    if (!isManualPreview && !PreferenceHelper.isMonitoringEnabled(appContext)) {
                         val rejectTime = getTimestamp()
                         Log.d(TAG, "[$rejectTime] OVERLAY_ATTACH_FAILED: reason=monitoring was disabled during task loading")
                         return@withContext
@@ -278,12 +288,19 @@ object TaskOverlayManager {
                         tvSubtitle.visibility = View.GONE
                     }
 
-                    // Format scheduled/created time for far-right alignment
-                    if (task.createdAt > 0L) {
-                        tvTime.text = timeFormat.format(Date(task.createdAt))
-                        tvTime.visibility = View.VISIBLE
-                    } else {
-                        tvTime.visibility = View.GONE
+                    // Format scheduled time (or fallback to created time) for far-right alignment
+                    when {
+                        task.time.isNotBlank() -> {
+                            tvTime.text = task.time
+                            tvTime.visibility = View.VISIBLE
+                        }
+                        task.createdAt > 0L -> {
+                            tvTime.text = timeFormat.format(Date(task.createdAt))
+                            tvTime.visibility = View.VISIBLE
+                        }
+                        else -> {
+                            tvTime.visibility = View.GONE
+                        }
                     }
 
                     // Select clean monochrome line icon matching the task category

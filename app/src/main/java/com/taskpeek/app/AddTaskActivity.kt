@@ -12,6 +12,7 @@ import com.taskpeek.app.data.Task
 import com.taskpeek.app.databinding.ActivityAddTaskBinding
 import com.taskpeek.app.overlay.TaskOverlayManager
 import com.taskpeek.app.util.DateUtils
+import com.taskpeek.app.util.PreferenceHelper
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -41,6 +42,14 @@ class AddTaskActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         database = AppDatabase.getInstance(this)
+
+        intent.getStringExtra(EXTRA_DATE)?.let { dateStr ->
+            try {
+                selectedDate = LocalDate.parse(dateStr, dbDateFormatter)
+            } catch (_: Exception) {
+            }
+        }
+        selectedReminder = PreferenceHelper.getDefaultReminder(this)
 
         setupDefaultValues()
         setupListeners()
@@ -187,5 +196,9 @@ class AddTaskActivity : AppCompatActivity() {
             Toast.makeText(this@AddTaskActivity, "Task saved", Toast.LENGTH_SHORT).show()
             finish()
         }
+    }
+
+    companion object {
+        const val EXTRA_DATE = "extra_date"
     }
 }

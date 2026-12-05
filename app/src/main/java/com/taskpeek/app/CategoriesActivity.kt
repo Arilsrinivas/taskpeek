@@ -1,5 +1,6 @@
 package com.taskpeek.app
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.ViewGroup
@@ -7,6 +8,7 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -74,6 +76,8 @@ class CategoriesActivity : AppCompatActivity() {
     private fun showAddCategoryDialog() {
         val input = EditText(this).apply {
             hint = "Category name"
+            setTextColor(ContextCompat.getColor(this@CategoriesActivity, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(this@CategoriesActivity, R.color.text_muted))
             setPadding(48, 32, 48, 32)
         }
 
@@ -84,8 +88,13 @@ class CategoriesActivity : AppCompatActivity() {
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
                     lifecycleScope.launch {
-                        database.categoryDao().insertCategory(Category(name = name))
-                        Toast.makeText(this@CategoriesActivity, "Category added", Toast.LENGTH_SHORT).show()
+                        val exists = categoriesList.any { it.category.name.equals(name, ignoreCase = true) }
+                        if (exists) {
+                            Toast.makeText(this@CategoriesActivity, "Category already exists", Toast.LENGTH_SHORT).show()
+                        } else {
+                            database.categoryDao().insertCategory(Category(name = name))
+                            Toast.makeText(this@CategoriesActivity, "Category added", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
@@ -104,7 +113,23 @@ class CategoriesActivity : AppCompatActivity() {
 
             AlertDialog.Builder(this@CategoriesActivity)
                 .setTitle(categoryName)
-                .setItems(titles, null)
+                .setItems(titles) { _, which ->
+                    if (tasks.isNotEmpty() && which in tasks.indices) {
+                        val intent = Intent(this@CategoriesActivity, TaskDetailActivity::class.java).apply {
+                            putExtra(TaskDetailActivity.EXTRA_TASK_ID, tasks[which].id)
+                        }
+                        startActivity(intent)
+                    }
+                }
+                .setNegativeButton("Delete Category") { _, _ ->
+                    val cat = categoriesList.find { it.category.name == categoryName }?.category
+                    if (cat != null) {
+                        lifecycleScope.launch {
+                            database.categoryDao().deleteCategory(cat)
+                            Toast.makeText(this@CategoriesActivity, "Category deleted", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 .setPositiveButton("Close", null)
                 .show()
         }
